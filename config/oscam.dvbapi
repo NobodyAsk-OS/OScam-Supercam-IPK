@@ -1,0 +1,12 @@
+# OSCam + SuperCam Enigma2 DVBAPI rules
+# Simultaneous parallel ECM requests for 1814 and 0100 (combined with
+# request_mode = 1 and dual_1814_0100 = 1 in oscam.conf).
+# All other CAIDs are accepted automatically.
+
+B: 1814:005211 0100:005211
+B: 1814:005221 0100:005221
+B: 1814:005225 0100:005225
+B: 1814 0100
+
+# Optional: uncomment to ignore hardware CAM4K CAID if you use an official CAM module
+#I: 1856

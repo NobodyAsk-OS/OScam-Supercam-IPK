@@ -1,0 +1,27 @@
+#!/bin/sh
+# Post-install script for OSCam + SuperCam universal Enigma2 IPK
+
+case "$1" in
+    configure|"") ;;
+    *) exit 0 ;;
+esac
+
+if [ -f /tmp/SuperCam/installOSCam.sh ]; then
+    chmod 755 /tmp/SuperCam/installOSCam.sh
+    /bin/sh /tmp/SuperCam/installOSCam.sh || exit 1
+else
+    echo "ERROR: /tmp/SuperCam/installOSCam.sh not found"
+    exit 1
+fi
+
+# Clean temporary staging directory
+rm -rf /tmp/SuperCam >/dev/null 2>&1 || true
+
+echo "================================================="
+echo "  OSCam + SuperCam installed successfully!"
+echo "  Configs: /etc/tuxbox/config/"
+echo "  WebIf:   http://<receiver-ip>:8888"
+echo "  TS Judge: WebIf -> Config -> Smart Filters"
+echo "            click 'Install dmxcsa' (optional)"
+echo "================================================="
+exit 0

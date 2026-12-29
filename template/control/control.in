@@ -1,0 +1,9 @@
+Package: enigma2-plugin-softcams-oscam-supercam-aio-cwc
+Version: __VERSION__
+Description: OSCam + SuperCam __VERSION__ AIO+CWC (__SHA__) universal Enigma2 IPK (ARM Cortex-A7 HF, AArch64, pure MIPS32r1 for BMIPS5000 V1.1; static libusb/pcsc/libdvbcsa; SmartFilter, TSV Judge & dual 1814+0100 ready; Levi45 multi-image layout)
+Priority: optional
+Maintainer: NobodyAsk-OS
+License: GPLv3
+Architecture: all
+Source: https://gitlab.com/oscam-indexed/oscam-index
+Recommends: pcsc-lite

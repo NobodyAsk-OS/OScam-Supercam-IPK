@@ -1,0 +1,19 @@
+[Unit]
+Description=OSCam_SuperCam
+Requires=emu-OSCam_SuperCam.socket dev-dvb-adapter0-ca0.device dev-dvb-adapter0-demux0.device dev-sci0.device
+After=dev-dvb-adapter0-ca0.device
+After=dev-dvb-adapter0-demux0.device
+After=dev-sci0.device
+
+
+[Service]
+Type=forking
+ExecStart=/usr/bin/oscam -b -B -r 2 -w 1 -c /var/tuxbox/config
+Restart=on-failure
+NonBlocking=true
+NotifyAccess=main
+
+
+[Install]
+WantedBy=multi-user.target
+Also=emu-OSCam_SuperCam.socket

@@ -1,0 +1,213 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          softcam.oscam
+# Required-Start:    $local_fs
+# Required-Stop:
+# Default-Start:
+# Default-Stop:
+# Short-Description: OSCam_SuperCam
+# Description:       Start, stop and restart OSCam_SuperCam. The module started at boot is
+#                    the one selected through the link /etc/init.d/softcam.
+### END INIT INFO
+
+CAM=oscam
+DAEMON=/usr/softcams/$CAM
+# the directory of this package (the starting configuration is made there at first install); OSCam Retuned sets it to
+# the OSCam one
+OWNDIR=/etc/tuxbox/config/$CAM
+# Eduard, 13.11.2026 20:43: people put their files where they know them, not only where we want them. The places other
+# OSCam packages and images use: /etc/tuxbox/config/ (most packages from forums), /etc/tuxbox/config/oscam/ and
+# /etc/tuxbox/config/oscam-emu/ (OE-Alliance and most images), /var/tuxbox/config/ (older images) and /usr/local/etc/
+# (the default compiled into the upstream source). choose_confdir picks one directory for everything (configuration,
+# keys); the emulator also finds SoftCam.Key in /etc/tuxbox/config/, /usr/keys/ and /var/keys/.
+ORIGDIRS="/etc/tuxbox/config /etc/tuxbox/config/oscam /etc/tuxbox/config/oscam-emu /var/tuxbox/config /usr/local/etc"
+LASTDIR=/tmp/.$CAM-confdir
+# the first line of the starting configuration this package makes at first install
+HEADER='# Starting configuration from the HD Satelit image, made at first install.'
+TMPDIR=/tmp/.$CAM
+PIDFILE=/var/run/$CAM.pid
+# SoftCSA (image 0.7.4 and newer): enigma2 descrambles the CSA-ALT channels itself and takes their control words from
+# the module by protocol 3. The image says so with this file, which belongs to its enigma2 package (it goes away when
+# the receiver goes back to an image without SoftCSA): enigma2 serves /tmp/.listen.camd.socket (pmt_mode = 6) and
+# takes extended control words (extended_cw_api = 1).
+SOFTCSA=/usr/share/hdsatelit/softcsa
+
+# 0 when $1/oscam.server has a reader that is not commented out
+has_reader() {
+	[ -f "$1/oscam.server" ] && grep -Eiq '^[[:space:]]*\[reader\]' "$1/oscam.server"
+}
+
+# 0 when $1 holds a configuration written by the user: a reader in oscam.server, or an oscam.conf that is not the
+# starting one of one of these packages
+user_config() {
+	has_reader "$1" && return 0
+	[ -f "$1/oscam.conf" ] || return 1
+	case "$(head -n 1 "$1/oscam.conf" 2>/dev/null)" in
+		"$HEADER"*) return 1 ;;
+	esac
+	return 0
+}
+
+# The directory the module starts with: ours when the user configured it; otherwise the first original place with the
+# user's files; otherwise ours, with the starting configuration. Nothing is moved or deleted.
+choose_confdir() {
+	if user_config "$OWNDIR"; then
+		echo "$OWNDIR"
+		return
+	fi
+	for d in $ORIGDIRS; do
+		[ -d "$d" ] || continue
+		[ "$(readlink -f "$d")" = "$(readlink -f "$OWNDIR")" ] && continue
+		if user_config "$d"; then
+			echo "$d"
+			return
+		fi
+	done
+	echo "$OWNDIR"
+}
+CONFDIR=$(choose_confdir)
+CONF=$CONFDIR/oscam.conf
+# made when this script switched [dvbapi] to SoftCSA: it switches once and can switch back
+SWITCHED=$CONFDIR/.hds-softcsa
+
+[ -x "$DAEMON" ] || { echo "$DAEMON is missing"; exit 1; }
+# the kernel shows the resolved path in /proc/<pid>/exe (for instance when /usr or /tmp is a link)
+EXE=$(readlink -f "$DAEMON" 2>/dev/null)
+[ -n "$EXE" ] || EXE=$DAEMON
+
+running() {
+	for p in $(pidof "$CAM" 2>/dev/null); do
+		[ "$(readlink /proc/$p/exe 2>/dev/null)" = "$EXE" ] && return 0
+	done
+	return 1
+}
+
+# the value of a key of [dvbapi] (empty when missing); key names in any case, as the module reads them
+dvbapi_get() {
+	awk -v k="$1" '
+		function key(l) { l = substr(l, 1, index(l, "=") - 1); gsub(/[ \t]/, "", l); return tolower(l) }
+		/^[ \t]*\[/ { s = tolower($0); gsub(/[ \t\r]/, "", s); d = (s == "[dvbapi]"); next }
+		d && index($0, "=") && key($0) == k { v = substr($0, index($0, "=") + 1); gsub(/[ \t\r]/, "", v) }
+		END { print v }' "$CONF" 2>/dev/null
+}
+
+# sets pmt_mode and extended_cw_api of [dvbapi] and nothing else; a missing extended_cw_api goes after pmt_mode
+dvbapi_set() {
+	awk -v pm="$1" -v ex="$2" '
+		function key(l) { l = substr(l, 1, index(l, "=") - 1); gsub(/[ \t]/, "", l); return tolower(l) }
+		function dvbapi(l) { l = tolower(l); gsub(/[ \t\r]/, "", l); return l == "[dvbapi]" }
+		FNR == NR { if ($0 ~ /^[ \t]*\[/) d = dvbapi($0); else if (d && index($0, "=") && key($0) == "extended_cw_api") e = 1; next }
+		/^[ \t]*\[/ { d = dvbapi($0); print; next }
+		d && index($0, "=") && key($0) == "pmt_mode" { print "pmt_mode = " pm; if (!e) { print "extended_cw_api = " ex; e = 1 }; next }
+		d && index($0, "=") && key($0) == "extended_cw_api" { print "extended_cw_api = " ex; next }
+		{ print }' "$CONF" "$CONF" > "$CONF.hds-new" && [ -s "$CONF.hds-new" ] && mv -f "$CONF.hds-new" "$CONF"
+	r=$?
+	rm -f "$CONF.hds-new"
+	return $r
+}
+
+# The two keys follow the image, only in the configuration this package made (its first line is HEADER), never in one
+# the user wrote himself. With SoftCSA: pmt_mode 0 becomes 6 and extended_cw_api 1, once (a user who puts 0 back keeps
+# 0). Without SoftCSA (an image before 0.7.4, or one that went back): pmt_mode 6 becomes 0 again when this script set
+# it or the file is still the starting one, because that enigma2 has no /tmp/.listen.camd.socket and with pmt_mode 6
+# no channel would be descrambled.
+softcsa_config() {
+	[ -f "$CONF" ] && [ ! -L "$CONF" ] || return 0
+	case "$(head -n 1 "$CONF" 2>/dev/null)" in
+		"$HEADER"*) own=1 ;;
+		*) own=0 ;;
+	esac
+	pm=$(dvbapi_get pmt_mode)
+	if [ -e "$SOFTCSA" ]; then
+		[ $own = 1 ] && [ ! -e "$SWITCHED" ] && [ "$pm" = 0 ] || return 0
+		dvbapi_set 6 1 || return 0
+		: > "$SWITCHED"
+		echo "$CAM: [dvbapi] pmt_mode = 6, extended_cw_api = 1 (the image has SoftCSA)"
+	else
+		if [ "$pm" = 6 ] && { [ -e "$SWITCHED" ] || [ $own = 1 ]; }; then
+			dvbapi_set 0 0 || return 0
+			echo "$CAM: [dvbapi] pmt_mode = 0, extended_cw_api = 0 (the image has no SoftCSA)"
+		fi
+		rm -f "$SWITCHED"
+	fi
+	return 0
+}
+
+start() {
+	if running; then
+		echo "$CAM is already running"
+		return 0
+	fi
+	[ -d "$CONFDIR" ] || mkdir -p "$CONFDIR"
+	softcsa_config
+	# which directory was read, for the user (module screen, web page) and the log
+	echo "$CONFDIR" > "$LASTDIR"
+	logger -t "softcam.$CAM" "configuration read from $CONFDIR/" 2>/dev/null
+	echo "Configuration: $CONFDIR/"
+	echo -n "Starting $CAM: "
+	ulimit -s 2048
+	"$DAEMON" --config-dir "$CONFDIR" --temp-dir "$TMPDIR" --daemon --pidfile "$PIDFILE" --restart 2
+	n=0
+	while [ $n -lt 10 ]; do
+		running && { echo "OK"; return 0; }
+		sleep 1
+		n=$((n + 1))
+	done
+	echo "FAILED"
+	return 1
+}
+
+stop() {
+	echo -n "Stopping $CAM: "
+	start-stop-daemon -K -q -x "$DAEMON" >/dev/null 2>&1
+	n=0
+	while [ $n -lt 10 ]; do
+		running || break
+		sleep 1
+		n=$((n + 1))
+	done
+	if running; then
+		start-stop-daemon -K -q -s KILL -x "$DAEMON" >/dev/null 2>&1
+		sleep 1
+	fi
+	if running; then
+		echo "FAILED"
+		return 1
+	fi
+	rm -f "$PIDFILE"
+	rm -rf "$TMPDIR"
+	echo "OK"
+	return 0
+}
+
+case "$1" in
+	start)
+		start
+		exit $?
+		;;
+	stop)
+		stop
+		exit $?
+		;;
+	restart|reload)
+		stop
+		start
+		exit $?
+		;;
+	status)
+		if running; then echo "$CAM: running ($(cat "$LASTDIR" 2>/dev/null || echo "$CONFDIR")/)"; exit 0; fi
+		echo "$CAM: stopped"
+		exit 1
+		;;
+	confdir)
+		echo "$CONFDIR"
+		;;
+	version|info)
+                echo "OSCam_SuperCam"
+                ;;
+	*)
+		echo "Usage: $0 start|stop|restart|status|version|confdir"
+		exit 1
+		;;
+esac
+exit 0

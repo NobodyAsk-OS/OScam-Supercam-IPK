@@ -1,0 +1,10 @@
+emuname = OSCam_SuperCam
+binname = oscam
+startcam = /usr/bin/oscam
+stopcam = killall -9 oscam
+
+#### "***********************************************"
+#### "*       ..:: Script by MOHAMED_OS ::..        *"
+#### "*  Support: https://github.com/MOHAMED19OS    *"
+#### "*       E-Mail: mohamed19eng@gmail.com        *"
+#### "***********************************************"

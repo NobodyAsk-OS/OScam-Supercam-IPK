@@ -1,0 +1,24 @@
+#!/bin/sh
+# Pre-install script for OSCam + SuperCam universal Enigma2 IPK
+# Binaries use built-in crypto and static libusb/pcsclite/libdvbcsa, so no
+# online apt/opkg library fetch is required (safe for offline receivers).
+
+echo "================================================="
+echo "  Preparing OSCam + SuperCam Installation"
+echo "================================================="
+
+# Stop any running oscam instance cleanly before replacing the binary
+if pidof oscam >/dev/null 2>&1; then
+    echo "Stopping running OSCam instance..."
+    killall oscam >/dev/null 2>&1 || true
+    sleep 2
+    if pidof oscam >/dev/null 2>&1; then
+        killall -9 oscam >/dev/null 2>&1 || true
+        sleep 1
+    fi
+fi
+
+# Clean previous staging directory if left behind
+rm -rf /tmp/SuperCam >/dev/null 2>&1 || true
+
+exit 0

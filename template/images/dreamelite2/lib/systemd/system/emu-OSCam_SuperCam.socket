@@ -1,0 +1,8 @@
+[Unit]
+
+[Socket]
+ListenStream=/var/run/oscam.pid
+Backlog=8
+
+[Install]
+WantedBy=sockets.target

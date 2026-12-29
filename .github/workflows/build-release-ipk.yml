@@ -1,0 +1,359 @@
+name: Build and Release Universal Enigma2 IPK
+
+on:
+  schedule:
+    # Every night at midnight UTC (00:00 UTC)
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Optional GitLab tag or branch (leave empty for latest v* release tag)'
+        required: false
+        default: ''
+      force_rebuild:
+        description: 'Rebuild and re-publish even if this tag/SHA is already released'
+        required: false
+        type: boolean
+        default: false
+  push:
+    branches: [ main ]
+    paths:
+      - 'scripts/**'
+      - 'template/**'
+      - 'config/**'
+      - '.github/workflows/build-release-ipk.yml'
+  pull_request:
+    paths:
+      - 'scripts/**'
+      - 'template/**'
+      - 'config/**'
+      - '.github/workflows/build-release-ipk.yml'
+
+permissions:
+  contents: read
+
+env:
+  GITLAB_REPO: https://gitlab.com/oscam-indexed/oscam-index.git
+  SUPERCAM_AIO_CFG_FLAGS: >-
+    --enable MODULE_SUPERCAM MODULE_STREAMRELAY MODULE_CONSTCW MODULE_CAMD33
+    MODULE_RADEGAST MODULE_SERIAL MODULE_SCAM CS_CACHEEX CS_CACHEEX_AIO
+    CW_CYCLE_CHECK WITH_EXTENDED_CW READ_SDT_CHARSETS WITH_NEUTRINO
+    CARDREADER_PHOENIX CARDREADER_INTERNAL CARDREADER_SC8IN1 CARDREADER_MP35
+    CARDREADER_SMARGO CARDREADER_DB2COM CARDREADER_STINGER CARDREADER_DRECAS
+
+jobs:
+  validate:
+    name: Validate Scripts & Configs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Python & POSIX shell syntax
+        run: |
+          python3 -m py_compile scripts/build-ipk.py scripts/verify-ipk.py
+          sh -n scripts/installOSCam.sh
+          sh -n template/control/preinst
+          sh -n template/control/postinst
+          sh -n template/control/postrm
+          find template/images -type f \( -name '*.sh' -o -name '*.emu' -o -name 'softcam.OSCam_*' \) -print0 | \
+            xargs -0 -r -n1 sh -n
+          echo "All scripts passed syntax checks."
+
+  detect:
+    name: Detect Latest GitLab Release
+    needs: validate
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      clone_ref: ${{ steps.check.outputs.clone_ref }}
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      sha: ${{ steps.check.outputs.sha }}
+      short_sha: ${{ steps.check.outputs.short_sha }}
+    steps:
+      - name: Query latest oscam-index release tag & check GitHub Release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_REF: ${{ github.event.inputs.ref }}
+          FORCE_REBUILD: ${{ github.event.inputs.force_rebuild }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_REF}" ]; then
+            TAG="${INPUT_REF}"
+          else
+            TAG="$(git ls-remote --tags --refs --sort='-v:refname' "${GITLAB_REPO}" 'refs/tags/v*' \
+              | awk '{print $2}' | sed 's|refs/tags/||' \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1)"
+          fi
+          if [ -z "${TAG}" ]; then
+            echo "ERROR: Could not resolve a release tag from ${GITLAB_REPO}" >&2
+            exit 1
+          fi
+
+          # Shallow clone to get exact commit SHA and CS_SUPCAM_RELEASE
+          git clone --depth 1 --branch "${TAG}" "${GITLAB_REPO}" /tmp/oscam-src
+          SHA="$(git -C /tmp/oscam-src rev-parse HEAD)"
+          SHORT_SHA="${SHA:0:8}"
+          SRC_REL="$(grep -oE 'define[[:space:]]+CS_SUPCAM_RELEASE[[:space:]]+"[^"]+"' /tmp/oscam-src/globals.h | sed -E 's/.*"([^"]+)"/\1/' || true)"
+          if [ -n "${SRC_REL}" ]; then
+            REL_TAG="${SRC_REL}"
+          else
+            REL_TAG="${TAG}"
+          fi
+          VERSION="${REL_TAG#v}"
+          rm -rf /tmp/oscam-src
+
+          echo "clone_ref=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "tag=${REL_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Resolved GitLab ref='${TAG}', release tag='${REL_TAG}', sha='${SHORT_SHA}'"
+
+          SHOULD_BUILD="true"
+          if [ "${FORCE_REBUILD}" != "true" ]; then
+            if EXISTING_BODY="$(gh release view "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" --json body -q .body 2>/dev/null)"; then
+              if echo "${EXISTING_BODY}" | grep -q "${SHORT_SHA}"; then
+                echo "Release ${REL_TAG} (${SHORT_SHA}) already published — skipping build."
+                SHOULD_BUILD="false"
+              else
+                echo "Release ${REL_TAG} exists with different SHA — rebuilding."
+              fi
+            fi
+          fi
+          echo "should_build=${SHOULD_BUILD}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: detect
+    if: needs.detect.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:18.04
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: oscam-mips
+            cross: mipsel-linux-gnu-
+            pkgs: gcc libc6-dev gcc-mipsel-linux-gnu libc6-dev-mipsel-cross make ca-certificates binutils file git
+            extra_cflags: "-march=mips32 -mno-synci"
+            use_bswap_stub: true
+          - target: oscam-arm
+            cross: arm-linux-gnueabihf-
+            pkgs: gcc libc6-dev gcc-arm-linux-gnueabihf libc6-dev-armhf-cross make ca-certificates binutils file git
+            extra_cflags: "-mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard"
+            use_bswap_stub: false
+          - target: oscam-aarch64
+            cross: aarch64-linux-gnu-
+            pkgs: gcc libc6-dev gcc-aarch64-linux-gnu libc6-dev-arm64-cross make ca-certificates binutils file git
+            extra_cflags: "-mcpu=cortex-a73.cortex-a53"
+            use_bswap_stub: false
+    steps:
+      - name: Checkout IPK repository
+        uses: actions/checkout@v4
+
+      - name: Install Ubuntu 18.04 cross-toolchain
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ${{ matrix.pkgs }} >/dev/null
+
+      - name: Clone oscam-index from GitLab (${{ needs.detect.outputs.clone_ref }})
+        env:
+          TARGET_REF: ${{ needs.detect.outputs.clone_ref }}
+        run: |
+          git clone --depth 1 --branch "${TARGET_REF}" "${GITLAB_REPO}" /tmp/oscam-src
+          git -C /tmp/oscam-src rev-parse HEAD
+
+      - name: Build static cardlibs & OSCam SuperCam AIO+CWC
+        env:
+          TARGET: ${{ matrix.target }}
+          CROSS: ${{ matrix.cross }}
+          EXTRA_CFLAGS: ${{ matrix.extra_cflags }}
+          USE_BSWAP_STUB: ${{ matrix.use_bswap_stub }}
+        run: |
+          set -euo pipefail
+          EXTRA_LDFLAGS=""
+          if [ "${USE_BSWAP_STUB}" = "true" ]; then
+            ${CROSS}as -march=mips32 -KPIC -o /tmp/bswapsi2.o scripts/bswapsi2_mips32r1.S
+            EXTRA_LDFLAGS="/tmp/bswapsi2.o"
+          fi
+          cd /tmp/oscam-src
+          bash ci/build-cardlibs.sh /opt/cardlibs CROSS="${CROSS}" EXTRA_CFLAGS="${EXTRA_CFLAGS}"
+          mapfile -t CARD_ARGS < /opt/cardlibs/make-args
+          ./config.sh ${SUPERCAM_AIO_CFG_FLAGS}
+          mkdir -p Distribution
+          if [ -n "${EXTRA_LDFLAGS}" ]; then
+            make -B OSCAM_CONF_DIR=/etc/tuxbox/config CONF_DIR=/etc/tuxbox/config \
+              CROSS="${CROSS}" EXTRA_CFLAGS="${EXTRA_CFLAGS}" EXTRA_LDFLAGS="${EXTRA_LDFLAGS}" \
+              "${CARD_ARGS[@]}" -j"$(nproc)"
+          else
+            make -B OSCAM_CONF_DIR=/etc/tuxbox/config CONF_DIR=/etc/tuxbox/config \
+              CROSS="${CROSS}" EXTRA_CFLAGS="${EXTRA_CFLAGS}" \
+              "${CARD_ARGS[@]}" -j"$(nproc)"
+          fi
+          BIN="$(ls -t Distribution/oscam-* | grep -v '\.debug$' | head -n1)"
+          mkdir -p "${GITHUB_WORKSPACE}/out"
+          cp "${BIN}" "${GITHUB_WORKSPACE}/out/${TARGET}"
+          chmod 755 "${GITHUB_WORKSPACE}/out/${TARGET}"
+          ls -lh "${GITHUB_WORKSPACE}/out/${TARGET}"
+          file "${GITHUB_WORKSPACE}/out/${TARGET}"
+
+      - name: Upload compiled binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.target }}
+          path: out/${{ matrix.target }}
+          if-no-files-found: error
+
+  package:
+    name: Package Universal IPK
+    needs: [ detect, build ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download compiled binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: bins
+          pattern: bin-*
+          merge-multiple: true
+
+      - name: Build IPK, ZIP, and SHA256SUMS
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+          SHORT_SHA: ${{ needs.detect.outputs.short_sha }}
+          SOURCE_DATE_EPOCH: '1700000000'
+        run: |
+          chmod 755 bins/oscam-*
+          python3 scripts/build-ipk.py \
+            --version "${VERSION}" \
+            --sha "${SHORT_SHA}" \
+            --bins-dir bins \
+            --out-dir dist
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload IPK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipk-dist
+          path: dist/*
+          if-no-files-found: error
+
+  verify:
+    name: Verify IPK Conformance & Binaries
+    needs: [ detect, package ]
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:18.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download IPK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ipk-dist
+          path: dist
+
+      - name: Install verification tools (binutils, file, python3, QEMU)
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            python3 file binutils-mipsel-linux-gnu binutils-arm-linux-gnueabihf \
+            binutils-aarch64-linux-gnu qemu-user-static \
+            libc6-mipsel-cross libc6-armhf-cross libc6-arm64-cross >/dev/null
+
+      - name: Verify IPK structure, scripts, configs, GLIBC & MIPS32r1 purity
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          python3 scripts/verify-ipk.py \
+            --ipk "dist/enigma2-plugin-softcams-oscam-supercam-aio-cwc_${VERSION}_all.ipk" \
+            --version "${VERSION}" \
+            --check-elf-tools
+
+      - name: Smoke-test all 3 packaged binaries under QEMU
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/verify-extract
+          cd /tmp/verify-extract
+          ar x "${GITHUB_WORKSPACE}/dist/enigma2-plugin-softcams-oscam-supercam-aio-cwc_${VERSION}_all.ipk"
+          tar -xzf data.tar.gz ./tmp/SuperCam/OSCAM/
+          chmod 755 ./tmp/SuperCam/OSCAM/oscam-*
+
+          echo "=== QEMU mips (BMIPS5000 mips32r1) ==="
+          qemu-mipsel-static -L /usr/mipsel-linux-gnu ./tmp/SuperCam/OSCAM/oscam-mips -V | \
+            grep -E "Version:|ConfigDir:|SSL support:|SuperCam P2P:|Streamrelay:|Cache exchange AIO:|CW Cycle Check:"
+
+          echo "=== QEMU arm (GigaBlue UHD IP 4K cortex-a7 hf) ==="
+          qemu-arm-static -cpu cortex-a7 -L /usr/arm-linux-gnueabihf ./tmp/SuperCam/OSCAM/oscam-arm -V | \
+            grep -E "Version:|ConfigDir:|SSL support:|SuperCam P2P:|Streamrelay:|Cache exchange AIO:|CW Cycle Check:"
+
+          echo "=== QEMU aarch64 (Dreambox ONE/TWO) ==="
+          qemu-aarch64-static -L /usr/aarch64-linux-gnu ./tmp/SuperCam/OSCAM/oscam-aarch64 -V | \
+            grep -E "Version:|ConfigDir:|SSL support:|SuperCam P2P:|Streamrelay:|Cache exchange AIO:|CW Cycle Check:"
+
+  release:
+    name: Publish GitHub Release
+    needs: [ detect, verify ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download IPK & standalone binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.detect.outputs.tag }}
+          VERSION: ${{ needs.detect.outputs.version }}
+          SHORT_SHA: ${{ needs.detect.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          IPK="enigma2-plugin-softcams-oscam-supercam-aio-cwc_${VERSION}_all.ipk"
+          cat > notes.md <<EOF
+          ## OSCam + SuperCam ${TAG} — Universal Enigma2 IPK
+
+          Built automatically from [\`oscam-indexed/oscam-index\`](https://gitlab.com/oscam-indexed/oscam-index) at \`${TAG}\` (\`${SHORT_SHA}\`) on **Ubuntu 18.04 (GCC 7.5, \`GLIBC_2.17\` max)** with built-in crypto and static \`libusb-1.0\`, \`libpcsclite\`, and \`libdvbcsa\`.
+
+          ### Included Architectures (\`Architecture: all\`)
+          - **\`oscam-mips\`**: Pure \`mips32r1\` (\`-march=mips32 -mno-synci\` + pure MIPS32r1 \`__bswapsi2\`, **0 MIPS32r2/r6 instructions**) — **Broadcom BMIPS5000 V1.1** and backward-compatible with all \`mips32r2\` boxes.
+          - **\`oscam-arm\`**: ARM Cortex-A7 HF (\`-mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard\`) — **GigaBlue UHD IP 4K**, Vu+ 4K, Zgemma, Octagon SF8008, Dreambox DM900/920.
+          - **\`oscam-aarch64\`**: AArch64 (\`-mcpu=cortex-a73.cortex-a53\`) — Dreambox ONE / TWO 4K.
+
+          ### Included Defaults (\`/etc/tuxbox/config/\`, never overwrites existing configs)
+          - All CAIDs accepted, \`lb_mode = 4\` (SmartCW Clean First), \`preferlocalcards = 1\`
+          - SmartFilter + SuperCam P2P ready (\`CHANGE_ME\` placeholders, \`[supercam]\` disabled until configured)
+          - TS Judge ready (\`smartcw_tsv_enable = 2\`, \`smartcw_tsv_dmxcsa_caids = *\`, \`smartcw_tsv_upstream = 1\`): open **WebIf → Config → Smart Filters** and click **Install dmxcsa**
+          - Simultaneous DVBAPI \`1814\` & \`0100\` (\`request_mode = 1\`, \`dual_1814_0100 = 1\`, \`B: 1814 -> 0100\`)
+          - Disabled templates for internal card readers (\`/dev/sci0\`, \`/dev/sci1\`), Smargo, PCSC, ConstCW, CS378x, Newcamd, CCcam (zero hardcoded keys)
+
+          ### Assets
+          - \`${IPK}\`
+          - \`${IPK}.zip\`
+          - Standalone binaries: \`oscam-mips\`, \`oscam-arm\`, \`oscam-aarch64\`
+          - \`SHA256SUMS.txt\`
+          EOF
+
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" --repo "${GITHUB_REPOSITORY}" --clobber \
+              "${IPK}" "${IPK}.zip" oscam-mips oscam-arm oscam-aarch64 SHA256SUMS.txt
+            gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --notes-file notes.md
+          else
+            gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+              --title "OSCam + SuperCam ${TAG} Universal Enigma2 IPK" \
+              --notes-file notes.md \
+              "${IPK}" "${IPK}.zip" oscam-mips oscam-arm oscam-aarch64 SHA256SUMS.txt
+          fi

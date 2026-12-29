@@ -1,0 +1,38 @@
+#!/bin/sh
+# Post-remove script for OSCam + SuperCam universal Enigma2 IPK
+# Preserves user configuration files under /etc/tuxbox/config/.
+
+if pidof oscam >/dev/null 2>&1; then
+    killall oscam >/dev/null 2>&1 || true
+    sleep 2
+    killall -9 oscam >/dev/null 2>&1 || true
+fi
+
+rm -f /etc/init.d/softcam.OSCam_SuperCam \
+      /usr/camscript/Ncam_OSCam_SuperCam.sh \
+      /usr/camscript/OSCam_SuperCam.sh \
+      /usr/camscript/OSCam_SuperCam-emu.sh \
+      /usr/script/OSCam_SuperCam.sh \
+      /usr/script/OSCam_SuperCam_cam.sh \
+      /usr/script/OSCam_SuperCam_cs.sh \
+      /usr/script/OSCam_SuperCam_em.sh \
+      /usr/script/OSCam_SuperCam.emu \
+      /usr/script/cam/OSCam_SuperCam.sh \
+      /usr/emu_scripts/EGcam_OSCam_SuperCam.sh \
+      /usr/emu/OSCam_SuperCam.sh \
+      /usr/ppteam/OSCam_SuperCam.pp \
+      /etc/OSCam_SuperCam.emu \
+      /etc/enigma2/camd_OSCam_SuperCam.json \
+      /etc/enigma2/EliteSoftcam/cam-OSCam_SuperCam.json \
+      /lib/systemd/system/OSCam_SuperCam.service \
+      /lib/systemd/system/emu-OSCam_SuperCam.service \
+      /lib/systemd/system/emu-OSCam_SuperCam.socket \
+      /usr/bin/oscam \
+      /usr/bin/cam/oscam \
+      /usr/bin/camd/oscam \
+      /usr/softcams/oscam \
+      /var/emu/oscam >/dev/null 2>&1 || true
+
+rm -rf /tmp/SuperCam >/dev/null 2>&1 || true
+echo "OSCam + SuperCam removed (user configs in /etc/tuxbox/config/ preserved)."
+exit 0

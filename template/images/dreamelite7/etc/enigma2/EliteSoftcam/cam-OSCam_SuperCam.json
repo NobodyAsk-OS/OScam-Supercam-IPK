@@ -1,0 +1,5 @@
+{
+	"name": "OSCam_SuperCam",
+	"binary": "oscam",
+	"config": "-b -B -r 2 -w 1 -c /var/tuxbox/config/ &"
+}

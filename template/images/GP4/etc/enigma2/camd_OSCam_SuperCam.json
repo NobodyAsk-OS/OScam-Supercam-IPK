@@ -1,0 +1,5 @@
+{
+	"name": "OSCam_SuperCam",
+	"binary": "oscam",
+	"path": "/bin/sh -c '/usr/bin/oscam -b'"
+}
