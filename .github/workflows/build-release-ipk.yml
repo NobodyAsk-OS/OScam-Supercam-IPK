@@ -62,7 +62,7 @@ jobs:
     name: Detect Latest GitLab Release
     needs: validate
     runs-on: ubuntu-latest
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     outputs:
       should_build: ${{ steps.check.outputs.should_build }}
       clone_ref: ${{ steps.check.outputs.clone_ref }}
@@ -264,7 +264,7 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
-            python3 file binutils-mipsel-linux-gnu binutils-arm-linux-gnueabihf \
+            python3 file binutils binutils-mipsel-linux-gnu binutils-arm-linux-gnueabihf \
             binutils-aarch64-linux-gnu qemu-user-static \
             libc6-mipsel-cross libc6-armhf-cross libc6-arm64-cross >/dev/null
 
