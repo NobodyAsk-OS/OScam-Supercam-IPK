@@ -129,36 +129,28 @@ jobs:
     needs: detect
     if: needs.detect.outputs.should_build == 'true'
     runs-on: ubuntu-latest
-    container:
-      image: ubuntu:18.04
     strategy:
       fail-fast: true
       matrix:
         include:
           - target: oscam-mips
             cross: mipsel-linux-gnu-
-            pkgs: gcc libc6-dev gcc-mipsel-linux-gnu libc6-dev-mipsel-cross make ca-certificates binutils file git
+            pkgs: gcc libc6-dev gcc-mipsel-linux-gnu libc6-dev-mipsel-cross make ca-certificates binutils file
             extra_cflags: "-march=mips32 -mno-synci"
             use_bswap_stub: true
           - target: oscam-arm
             cross: arm-linux-gnueabihf-
-            pkgs: gcc libc6-dev gcc-arm-linux-gnueabihf libc6-dev-armhf-cross make ca-certificates binutils file git
+            pkgs: gcc libc6-dev gcc-arm-linux-gnueabihf libc6-dev-armhf-cross make ca-certificates binutils file
             extra_cflags: "-mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard"
             use_bswap_stub: false
           - target: oscam-aarch64
             cross: aarch64-linux-gnu-
-            pkgs: gcc libc6-dev gcc-aarch64-linux-gnu libc6-dev-arm64-cross make ca-certificates binutils file git
+            pkgs: gcc libc6-dev gcc-aarch64-linux-gnu libc6-dev-arm64-cross make ca-certificates binutils file
             extra_cflags: "-mcpu=cortex-a73.cortex-a53"
             use_bswap_stub: false
     steps:
       - name: Checkout IPK repository
         uses: actions/checkout@v4
-
-      - name: Install Ubuntu 18.04 cross-toolchain
-        run: |
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends ${{ matrix.pkgs }} >/dev/null
 
       - name: Clone oscam-index from GitLab (${{ needs.detect.outputs.clone_ref }})
         env:
@@ -167,39 +159,57 @@ jobs:
           git clone --depth 1 --branch "${TARGET_REF}" "${GITLAB_REPO}" /tmp/oscam-src
           git -C /tmp/oscam-src rev-parse HEAD
 
-      - name: Build static cardlibs & OSCam SuperCam AIO+CWC
+      - name: Build static cardlibs & OSCam SuperCam AIO+CWC in Ubuntu 18.04 Docker
         env:
           TARGET: ${{ matrix.target }}
           CROSS: ${{ matrix.cross }}
+          PKGS: ${{ matrix.pkgs }}
           EXTRA_CFLAGS: ${{ matrix.extra_cflags }}
           USE_BSWAP_STUB: ${{ matrix.use_bswap_stub }}
         run: |
           set -euo pipefail
-          EXTRA_LDFLAGS=""
-          if [ "${USE_BSWAP_STUB}" = "true" ]; then
-            ${CROSS}as -march=mips32 -KPIC -o /tmp/bswapsi2.o scripts/bswapsi2_mips32r1.S
-            EXTRA_LDFLAGS="/tmp/bswapsi2.o"
-          fi
-          cd /tmp/oscam-src
-          bash ci/build-cardlibs.sh /opt/cardlibs CROSS="${CROSS}" EXTRA_CFLAGS="${EXTRA_CFLAGS}"
-          mapfile -t CARD_ARGS < /opt/cardlibs/make-args
-          ./config.sh ${SUPERCAM_AIO_CFG_FLAGS}
-          mkdir -p Distribution
-          if [ -n "${EXTRA_LDFLAGS}" ]; then
-            make -B OSCAM_CONF_DIR=/etc/tuxbox/config CONF_DIR=/etc/tuxbox/config \
-              CROSS="${CROSS}" EXTRA_CFLAGS="${EXTRA_CFLAGS}" EXTRA_LDFLAGS="${EXTRA_LDFLAGS}" \
-              "${CARD_ARGS[@]}" -j"$(nproc)"
-          else
-            make -B OSCAM_CONF_DIR=/etc/tuxbox/config CONF_DIR=/etc/tuxbox/config \
-              CROSS="${CROSS}" EXTRA_CFLAGS="${EXTRA_CFLAGS}" \
-              "${CARD_ARGS[@]}" -j"$(nproc)"
-          fi
-          BIN="$(ls -t Distribution/oscam-* | grep -v '\.debug$' | head -n1)"
           mkdir -p "${GITHUB_WORKSPACE}/out"
-          cp "${BIN}" "${GITHUB_WORKSPACE}/out/${TARGET}"
-          chmod 755 "${GITHUB_WORKSPACE}/out/${TARGET}"
-          ls -lh "${GITHUB_WORKSPACE}/out/${TARGET}"
-          file "${GITHUB_WORKSPACE}/out/${TARGET}"
+          docker run --rm \
+            -v "/tmp/oscam-src:/src:ro" \
+            -v "${GITHUB_WORKSPACE}/scripts:/ipk-scripts:ro" \
+            -v "${GITHUB_WORKSPACE}/out:/out" \
+            -e TARGET="${TARGET}" \
+            -e CROSS="${CROSS}" \
+            -e PKGS="${PKGS}" \
+            -e EXTRA_CFLAGS="${EXTRA_CFLAGS}" \
+            -e USE_BSWAP_STUB="${USE_BSWAP_STUB}" \
+            -e SUPERCAM_AIO_CFG_FLAGS="${SUPERCAM_AIO_CFG_FLAGS}" \
+            ubuntu:18.04 bash -c '
+              set -euo pipefail
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends ${PKGS} >/dev/null
+              EXTRA_LDFLAGS=""
+              if [ "${USE_BSWAP_STUB}" = "true" ]; then
+                ${CROSS}as -march=mips32 -KPIC -o /tmp/bswapsi2.o /ipk-scripts/bswapsi2_mips32r1.S
+                EXTRA_LDFLAGS="/tmp/bswapsi2.o"
+              fi
+              cp -r /src /tmp/build
+              cd /tmp/build
+              bash ci/build-cardlibs.sh /opt/cardlibs CROSS="${CROSS}" EXTRA_CFLAGS="${EXTRA_CFLAGS}"
+              mapfile -t CARD_ARGS < /opt/cardlibs/make-args
+              ./config.sh ${SUPERCAM_AIO_CFG_FLAGS}
+              mkdir -p Distribution
+              if [ -n "${EXTRA_LDFLAGS}" ]; then
+                make -B OSCAM_CONF_DIR=/etc/tuxbox/config CONF_DIR=/etc/tuxbox/config \
+                  CROSS="${CROSS}" EXTRA_CFLAGS="${EXTRA_CFLAGS}" EXTRA_LDFLAGS="${EXTRA_LDFLAGS}" \
+                  "${CARD_ARGS[@]}" -j"$(nproc)"
+              else
+                make -B OSCAM_CONF_DIR=/etc/tuxbox/config CONF_DIR=/etc/tuxbox/config \
+                  CROSS="${CROSS}" EXTRA_CFLAGS="${EXTRA_CFLAGS}" \
+                  "${CARD_ARGS[@]}" -j"$(nproc)"
+              fi
+              BIN="$(ls -t Distribution/oscam-* | grep -v "\.debug$" | head -n1)"
+              cp "${BIN}" "/out/${TARGET}"
+              chmod 755 "/out/${TARGET}"
+              ls -lh "/out/${TARGET}"
+              file "/out/${TARGET}"
+            '
 
       - name: Upload compiled binary
         uses: actions/upload-artifact@v4
@@ -248,8 +258,6 @@ jobs:
     name: Verify IPK Conformance & Binaries
     needs: [ detect, package ]
     runs-on: ubuntu-latest
-    container:
-      image: ubuntu:18.04
     steps:
       - uses: actions/checkout@v4
 
@@ -259,46 +267,48 @@ jobs:
           name: ipk-dist
           path: dist
 
-      - name: Install verification tools (binutils, file, python3, QEMU)
-        run: |
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends \
-            python3 file binutils binutils-mipsel-linux-gnu binutils-arm-linux-gnueabihf \
-            binutils-aarch64-linux-gnu qemu-user-static \
-            libc6-mipsel-cross libc6-armhf-cross libc6-arm64-cross >/dev/null
-
-      - name: Verify IPK structure, scripts, configs, GLIBC & MIPS32r1 purity
-        env:
-          VERSION: ${{ needs.detect.outputs.version }}
-        run: |
-          python3 scripts/verify-ipk.py \
-            --ipk "dist/enigma2-plugin-softcams-oscam-supercam-aio-cwc_${VERSION}_all.ipk" \
-            --version "${VERSION}" \
-            --check-elf-tools
-
-      - name: Smoke-test all 3 packaged binaries under QEMU
+      - name: Verify IPK conformance, GLIBC, MIPS32r1 purity & QEMU in Ubuntu 18.04 Docker
         env:
           VERSION: ${{ needs.detect.outputs.version }}
         run: |
           set -euo pipefail
-          mkdir -p /tmp/verify-extract
-          cd /tmp/verify-extract
-          ar x "${GITHUB_WORKSPACE}/dist/enigma2-plugin-softcams-oscam-supercam-aio-cwc_${VERSION}_all.ipk"
-          tar -xzf data.tar.gz ./tmp/SuperCam/OSCAM/
-          chmod 755 ./tmp/SuperCam/OSCAM/oscam-*
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}/scripts:/ipk-scripts:ro" \
+            -v "${GITHUB_WORKSPACE}/dist:/dist:ro" \
+            -e VERSION="${VERSION}" \
+            ubuntu:18.04 bash -c '
+              set -euo pipefail
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends \
+                python3 file binutils binutils-mipsel-linux-gnu binutils-arm-linux-gnueabihf \
+                binutils-aarch64-linux-gnu qemu-user-static \
+                libc6-mipsel-cross libc6-armhf-cross libc6-arm64-cross >/dev/null
 
-          echo "=== QEMU mips (BMIPS5000 mips32r1) ==="
-          qemu-mipsel-static -L /usr/mipsel-linux-gnu ./tmp/SuperCam/OSCAM/oscam-mips -V | \
-            grep -E "Version:|ConfigDir:|SSL support:|SuperCam P2P:|Streamrelay:|Cache exchange AIO:|CW Cycle Check:"
+              IPK="/dist/enigma2-plugin-softcams-oscam-supercam-aio-cwc_${VERSION}_all.ipk"
+              python3 /ipk-scripts/verify-ipk.py \
+                --ipk "${IPK}" \
+                --version "${VERSION}" \
+                --check-elf-tools
 
-          echo "=== QEMU arm (GigaBlue UHD IP 4K cortex-a7 hf) ==="
-          qemu-arm-static -cpu cortex-a7 -L /usr/arm-linux-gnueabihf ./tmp/SuperCam/OSCAM/oscam-arm -V | \
-            grep -E "Version:|ConfigDir:|SSL support:|SuperCam P2P:|Streamrelay:|Cache exchange AIO:|CW Cycle Check:"
+              mkdir -p /tmp/verify-extract
+              cd /tmp/verify-extract
+              ar x "${IPK}"
+              tar -xzf data.tar.gz ./tmp/SuperCam/OSCAM/
+              chmod 755 ./tmp/SuperCam/OSCAM/oscam-*
 
-          echo "=== QEMU aarch64 (Dreambox ONE/TWO) ==="
-          qemu-aarch64-static -L /usr/aarch64-linux-gnu ./tmp/SuperCam/OSCAM/oscam-aarch64 -V | \
-            grep -E "Version:|ConfigDir:|SSL support:|SuperCam P2P:|Streamrelay:|Cache exchange AIO:|CW Cycle Check:"
+              echo "=== QEMU mips (BMIPS5000 mips32r1) ==="
+              qemu-mipsel-static -L /usr/mipsel-linux-gnu ./tmp/SuperCam/OSCAM/oscam-mips -V | \
+                grep -E "Version:|ConfigDir:|SSL support:|SuperCam P2P:|Streamrelay:|Cache exchange AIO:|CW Cycle Check:"
+
+              echo "=== QEMU arm (GigaBlue UHD IP 4K cortex-a7 hf) ==="
+              qemu-arm-static -cpu cortex-a7 -L /usr/arm-linux-gnueabihf ./tmp/SuperCam/OSCAM/oscam-arm -V | \
+                grep -E "Version:|ConfigDir:|SSL support:|SuperCam P2P:|Streamrelay:|Cache exchange AIO:|CW Cycle Check:"
+
+              echo "=== QEMU aarch64 (Dreambox ONE/TWO) ==="
+              qemu-aarch64-static -L /usr/aarch64-linux-gnu ./tmp/SuperCam/OSCAM/oscam-aarch64 -V | \
+                grep -E "Version:|ConfigDir:|SSL support:|SuperCam P2P:|Streamrelay:|Cache exchange AIO:|CW Cycle Check:"
+            '
 
   release:
     name: Publish GitHub Release
